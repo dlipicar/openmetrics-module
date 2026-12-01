@@ -1,0 +1,27 @@
+; Configuration schema for `openmetrics_module` (CONFIG §2).
+; Supporting schema, resolved against itself and the pinned common schema only.
+; Root declaration: `openmetrics.config.configuration`.
+;
+; Defaults for absent optional fields:
+; - `listen_host`: `"127.0.0.1"` (safe loopback bind; IPv4 or IPv6 literal)
+; - `auto_start`: `true` (starts the embedded HTTP server in `_init`)
+; - `scrape_timeout_ms`: `5000` (5 seconds; `0` means default 5000 ms)
+; - `targets[].label`: defaults to `targets[].name`
+; - `targets[].format`: defaults to `"data"` (`collect_metrics`)
+
+openmetrics.config.scrape_format = "data" / "text"
+
+openmetrics.config.target = {
+  name: tstr .size (1..128),
+  ? provider: tstr .size (1..128),
+  ? label: tstr .size (1..128),
+  ? format: openmetrics.config.scrape_format,
+}
+
+openmetrics.config.configuration = {
+  ? listen_host: tstr .size (1..64),
+  port: uint16,
+  ? auto_start: bool,
+  ? scrape_timeout_ms: uint32,
+  targets: [* openmetrics.config.target],
+}

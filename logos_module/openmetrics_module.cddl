@@ -1,0 +1,45 @@
+; -- metadata --
+_module = "openmetrics_module"
+
+; OpenMetrics HTTP exporter and on-demand scraper over Logos Core Runtime routes.
+;
+; Scrapes configured target modules implementing the shared `lcn.metrics_source`
+; interface (`collect_metrics` for structured "data" targets, or
+; `collect_open_metrics_text` for pre-rendered "text" targets), injects an
+; authoritative `module="<label>"` label on every series, and exposes `/health`
+; and `/metrics` over an embedded HTTP server (`libmicrohttpd`).
+
+openmetrics.target_format = "data" / "text"
+
+openmetrics.target_info = {
+  name: tstr .size (1..128),
+  label: tstr .size (1..128),
+  format: openmetrics.target_format,
+}
+
+openmetrics.start_request = {}
+
+openmetrics.start_response =
+  { status: "ok", listen_host: tstr .size (1..64), port: uint16 } /
+  { status: "failed", reason: tstr .size (1..256) }
+
+openmetrics.stop_request = {}
+
+openmetrics.stop_response =
+  { status: "ok" } /
+  { status: "failed", reason: tstr .size (1..256) }
+
+openmetrics.get_info_request = {}
+
+openmetrics.get_info_response = {
+  running: bool,
+  listen_host: tstr .size (1..64),
+  port: uint16,
+  targets: [* openmetrics.target_info],
+}
+
+openmetrics.scrape_request = {}
+
+openmetrics.scrape_response = {
+  text: tstr .size (0..2097152),
+}
