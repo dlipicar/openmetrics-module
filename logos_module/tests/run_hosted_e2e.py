@@ -269,6 +269,11 @@ def main() -> int:
         "contract": {commitment_diag(args.mock_data_root)},
         "actions": ["call", "establish-route", "renew-route"],
         "providers": {{"instances": ["mock_data"]}}
+      }},
+      {{
+        "kind": "provider-access",
+        "contract": {commitment_diag(args.metrics_source_root)},
+        "actions": ["discover"]
       }}
     ]
   }}
