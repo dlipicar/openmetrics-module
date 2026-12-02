@@ -16,6 +16,7 @@
 #include "lcn_NS_metrics_source_client.hpp"
 #include "lcn_metrics_source_schema.hpp"
 
+#include "metrics_checks.h"
 #include "openmetrics_format.h"
 
 #include <logos/sdk/consumer.hpp>
@@ -25,6 +26,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -50,6 +52,8 @@ using logos::module::OpenmetricsModuleBase;
 constexpr const char* kDefaultListenHost = "127.0.0.1";
 constexpr std::uint32_t kDefaultScrapeTimeoutMs = 5000u;
 constexpr std::size_t kMaxScrapeResponseBytes = 2097152u;
+// How soon a scrape in progress notices that its server, or the module, is stopping.
+constexpr std::chrono::milliseconds kStopPoll{50};
 constexpr const char* kOpenMetricsContentType =
     "application/openmetrics-text; version=1.0.0; charset=utf-8";
 constexpr const char* kPlainTextContentType = "text/plain; charset=utf-8";
@@ -241,7 +245,7 @@ public:
     }
 
     Result<::openmetrics::Scrape_response> scrape(Invocation&, const ::openmetrics::Scrape_request&) override {
-        std::string text = scrape_all();
+        std::string text = scrape_all([this] { return stopping_.load(std::memory_order_acquire); });
         if (text.size() > kMaxScrapeResponseBytes) {
             return unexpected(Failure(ErrorCode::Module, "scraped OpenMetrics document exceeds 2 MiB limit"));
         }
@@ -268,6 +272,7 @@ private:
             return unexpected(Failure(ErrorCode::InvalidParams, "invalid listen_host IP literal"));
         }
 
+        http_stopping_.store(false, std::memory_order_release);
         unsigned int flags = MHD_USE_INTERNAL_POLLING_THREAD;
         if (bind_addr.is_ipv6) flags |= MHD_USE_IPv6;
 
@@ -308,7 +313,9 @@ private:
             bound_port_ = 0;
         }
         // Release `state_mu_` BEFORE calling `MHD_stop_daemon`, which joins the MHD worker thread.
+        // A scrape running there ends its wait, so the join does not wait for every target's timeout.
         if (daemon != nullptr) {
+            http_stopping_.store(true, std::memory_order_release);
             MHD_stop_daemon(daemon);
         }
     }
@@ -496,8 +503,9 @@ private:
         return std::nullopt;
     }
 
-    template <class Resp, class PrepareFn>
-    Result<Resp> call_with_timeout(PrepareFn&& prepare_fn) const {
+    // `stop` ends the wait early: the call is cancelled and released.
+    template <class Resp, class PrepareFn, class StopFn>
+    Result<Resp> call_with_timeout(PrepareFn&& prepare_fn, const StopFn& stop) const {
         struct WaitState {
             std::mutex mu;
             std::condition_variable cv;
@@ -522,11 +530,17 @@ private:
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(cfg_.scrape_timeout_ms + 1000u);
         std::unique_lock<std::mutex> lock(wait->mu);
-        if (!wait->cv.wait_until(lock, deadline, [&] { return wait->done; })) {
-            lock.unlock();
-            prepared->cancel();
-            prepared->release();
-            return unexpected(Failure(ErrorCode::Timeout, "scrape wait timed out"));
+        while (!wait->done) {
+            const auto now = std::chrono::steady_clock::now();
+            const bool stopped = stop();
+            if (stopped || now >= deadline) {
+                lock.unlock();
+                prepared->cancel();
+                prepared->release();
+                return stopped ? unexpected(Failure(ErrorCode::Cancelled, "the scrape was stopped"))
+                               : unexpected(Failure(ErrorCode::Timeout, "scrape wait timed out"));
+            }
+            wait->cv.wait_until(lock, std::min(deadline, now + kStopPoll));
         }
         Result<Resp> out = std::move(wait->result);
         lock.unlock();
@@ -534,8 +548,20 @@ private:
         return out;
     }
 
-    std::string scrape_all() {
-        if (stopping_.load(std::memory_order_acquire)) {
+    // A provider's metrics, without the malformed ones (`metrics_checks.h`).
+    static openmetrics::ModuleMetrics checked(const TargetConfig& target, LogosMap payload) {
+        std::size_t dropped = 0;
+        openmetrics::ModuleMetrics out{target.label, openmetrics_logos::checked_payload(std::move(payload), dropped)};
+        if (dropped > 0) {
+            std::fprintf(stderr, "openmetrics_module: dropped %zu malformed metric(s) from %s\n", dropped,
+                         target.name.c_str());
+        }
+        return out;
+    }
+
+    template <class StopFn>
+    std::string scrape_all(const StopFn& stop) {
+        if (stop()) {
             return "# EOF\n";
         }
 
@@ -545,7 +571,7 @@ private:
         collected.reserve(cfg_.targets.size());
 
         for (const auto& target : cfg_.targets) {
-            if (stopping_.load(std::memory_order_acquire)) break;
+            if (stop()) break;
 
             auto route = lookup_route(target);
             if (!route) continue;
@@ -559,7 +585,8 @@ private:
                 auto res = call_with_timeout<::lcn::metrics_source::Collect_open_metrics_text_response>(
                     [&](auto&& cb) {
                         return client.prepare_collect_open_metrics_text(req, timeout_ms, std::forward<decltype(cb)>(cb));
-                    });
+                    },
+                    stop);
                 if (!res) {
                     std::fprintf(stderr, "openmetrics_module: collect_open_metrics_text(%s) failed: code=%d msg=%s\n",
                                  target.name.c_str(), static_cast<int>(res.error().code),
@@ -571,15 +598,15 @@ private:
                 }
                 if (const auto* ok =
                         std::get_if<::lcn::metrics_source::Collect_open_metrics_text_response_AR_Map_text>(&res->arm)) {
-                    LogosMap payload = openmetrics::parseOpenMetricsText(ok->text);
-                    collected.push_back({target.label, std::move(payload)});
+                    collected.push_back(checked(target, openmetrics::parseOpenMetricsText(ok->text)));
                 }
             } else {
                 ::lcn::metrics_source::Collect_metrics_request req;
                 auto res = call_with_timeout<::lcn::metrics_source::Collect_metrics_response>(
                     [&](auto&& cb) {
                         return client.prepare_collect_metrics(req, timeout_ms, std::forward<decltype(cb)>(cb));
-                    });
+                    },
+                    stop);
                 if (!res) {
                     std::fprintf(stderr, "openmetrics_module: collect_metrics(%s) failed: code=%d msg=%s\n",
                                  target.name.c_str(), static_cast<int>(res.error().code),
@@ -591,8 +618,7 @@ private:
                 }
                 if (const auto* ok =
                         std::get_if<::lcn::metrics_source::Collect_metrics_response_AR_Map_metrics>(&res->arm)) {
-                    LogosMap payload = structured_metrics_to_payload(ok->metrics);
-                    collected.push_back({target.label, std::move(payload)});
+                    collected.push_back(checked(target, structured_metrics_to_payload(ok->metrics)));
                 }
             }
         }
@@ -613,8 +639,16 @@ private:
         unsigned int status = MHD_HTTP_OK;
 
         if (is_get && path == "/metrics") {
-            body = self->scrape_all();
-            content_type = kOpenMetricsContentType;
+            body = self->scrape_all([self] {
+                return self->stopping_.load(std::memory_order_acquire) ||
+                       self->http_stopping_.load(std::memory_order_acquire);
+            });
+            if (body.size() > kMaxScrapeResponseBytes) {
+                body = "the OpenMetrics document exceeds the 2 MiB limit\n";
+                status = MHD_HTTP_INTERNAL_SERVER_ERROR;
+            } else {
+                content_type = kOpenMetricsContentType;
+            }
         } else if (is_get && path == "/health") {
             body = "ok\n";
         } else {
@@ -635,7 +669,8 @@ private:
     RouteSet route_set_;
     const std::vector<std::uint8_t> metrics_schema_cbor_;
 
-    std::atomic<bool> stopping_{false};
+    std::atomic<bool> stopping_{false};       // the module is being destroyed
+    std::atomic<bool> http_stopping_{false};  // the HTTP server is being stopped
     std::mutex lifecycle_mu_;
     mutable std::mutex state_mu_;
     MHD_Daemon* daemon_ = nullptr;

@@ -1,8 +1,11 @@
 // Mock structured (`data`) `lcn.metrics_source` provider for hosted end-to-end tests.
 #include "mock_data_module.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -12,15 +15,25 @@ using logos::module::MockDataModuleBase;
 
 class MockDataModule final : public MockDataModuleBase {
 public:
+    // Each `ping` switches slow mode, in which `collect_metrics` takes up to 20 seconds.
     Result<::mockdata::Ping_response> ping(Invocation&, const ::mockdata::Ping_request&) override {
         ::mockdata::Ping_response resp;
-        resp.ok = true;
+        resp.ok = !slow_.exchange(!slow_.load());
         return resp;
     }
 
     Result<::lcn::metrics_source::Collect_metrics_response> collect_metrics(
         Invocation&, const ::lcn::metrics_source::Collect_metrics_request&) override {
+        for (int i = 0; i < 400 && slow_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
         ::lcn::metrics_source::Collect_metrics_response_AR_Map_metrics ok;
+
+        // A value that would add a series of its own, without this target's `module` label.
+        ::lcn::metrics_source::Metric m0;
+        m0.name = "storage_bad";
+        m0.kind = ::lcn::metrics_source::Metric_kind::Gauge;
+        m0.value = "1\ninjected_series 5";
+        ok.metrics.push_back(std::move(m0));
 
         ::lcn::metrics_source::Metric m1;
         m1.name = "storage_blocks_stored";
@@ -53,6 +66,9 @@ public:
         resp.arm = std::move(fail);
         return resp;
     }
+
+private:
+    std::atomic<bool> slow_{false};
 };
 
 }  // namespace

@@ -244,7 +244,8 @@
               cp ${generated}/openmetrics_module.lcnbd $out/openmetrics_module.lcnbd
             '';
 
-          # 5. Upstream C++ format unit tests (`../../tests/test_openmetrics_format.cpp`).
+          # 5. Upstream C++ format unit tests (`../../tests/test_openmetrics_format.cpp`) and the
+          #    checks on providers' metrics (`tests/test_metrics_checks.cpp`).
           testOpenmetricsFormat = stdenv.mkDerivation {
             name = "test-openmetrics-format";
             dontUnpack = true;
@@ -258,7 +259,8 @@
                 -o test_openmetrics_format \
                 ${./tests/test_format_main.cpp} \
                 ${repoSrc}/src/openmetrics_format.cpp \
-                ${repoSrc}/tests/test_openmetrics_format.cpp
+                ${repoSrc}/tests/test_openmetrics_format.cpp \
+                ${./tests/test_metrics_checks.cpp}
               ./test_openmetrics_format | tee report.txt
             '';
             installPhase = ''

@@ -15,6 +15,8 @@ Verifies:
   - Real HTTP `GET http://127.0.0.1:<port>/not-found` -> 404
   - `openmetrics.stop` stops the HTTP server (port refuses connections; second `stop` is idempotent for W3-S)
   - `openmetrics.start` restarts on a new ephemeral port and HTTP `/health` + `/metrics` serve again
+  - `openmetrics.stop` returns while a scrape still waits for a slow provider
+  - A metric whose value would add a series is dropped
   - `logosctl daemon stop --wait` exits cleanly with code 0
 """
 
@@ -27,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -92,9 +95,9 @@ def verify_metrics_doc(doc: str, source: str) -> None:
     for snippet in expected_snippets:
         if snippet not in doc:
             raise AssertionError(f"[{source}] missing expected snippet {snippet!r} in:\n{doc}")
-    for forbidden in ("spoofed", "stale_bc"):
+    for forbidden in ("spoofed", "stale_bc", "injected_series", "storage_bad"):
         if forbidden in doc:
-            raise AssertionError(f"[{source}] leaked pre-existing module label {forbidden!r} in:\n{doc}")
+            raise AssertionError(f"[{source}] leaked {forbidden!r} in:\n{doc}")
     if not doc.endswith("# EOF\n"):
         raise AssertionError(f"[{source}] document does not end with '# EOF\\n':\n{doc}")
 
@@ -255,6 +258,17 @@ def main() -> int:
         "contract": {commitment_diag(args.openmetrics_root)},
         "actions": ["call", "establish-route", "renew-route"],
         "providers": {{"instances": ["openmetrics"]}}
+      }},
+      {{
+        "kind": "provider-access",
+        "contract": {commitment_diag(args.mock_data_root)},
+        "actions": ["discover"]
+      }},
+      {{
+        "kind": "provider-access",
+        "contract": {commitment_diag(args.mock_data_root)},
+        "actions": ["call", "establish-route", "renew-route"],
+        "providers": {{"instances": ["mock_data"]}}
       }}
     ]
   }}
@@ -266,7 +280,7 @@ def main() -> int:
   "listen_host": "127.0.0.1",
   "port": 0,
   "auto_start": true,
-  "scrape_timeout_ms": 5000,
+  "scrape_timeout_ms": 20000,
   "targets": [
     {"name": "mock_data_module", "label": "storage", "format": "data"},
     {"name": "mock_text_module", "label": "blockchain", "format": "text"}
@@ -278,8 +292,8 @@ def main() -> int:
     def ctl(*ctl_args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         return run([args.logosctl, "--session-dir", str(session_dir), *ctl_args], check=check)
 
-    def ctl_call(method: str) -> dict:
-        out = ctl("--json", "call", "openmetrics_module", method).stdout
+    def ctl_call(method: str, module: str = "openmetrics_module") -> dict:
+        out = ctl("--json", "call", module, method).stdout
         parsed = json.loads(out)
         if parsed.get("status") != "ok":
             raise RuntimeError(f"call {method} failed: {parsed}")
@@ -384,7 +398,31 @@ def main() -> int:
         verify_metrics_doc(body, "restarted http /metrics")
         print("ok   restart + HTTP /health & /metrics verified")
 
-        print("=== 8. Clean logosd shutdown ===")
+        print("=== 8. Verify that stop does not wait for a scrape in progress ===")
+        ctl_call("ping", "mock_data_module")  # slow mode on
+        scraped: list[object] = []
+
+        def slow_scrape() -> None:
+            try:
+                scraped.append(http_get(f"http://127.0.0.1:{new_port}/metrics", timeout=30.0)[0])
+            except (urllib.error.URLError, OSError) as e:
+                scraped.append(e)
+
+        scraper = threading.Thread(target=slow_scrape)
+        scraper.start()
+        time.sleep(1.5)
+        assert not scraped, f"the scrape was not slow: {scraped}"
+        begun = time.monotonic()
+        assert ctl_call("stop") == {"status": "ok"}
+        took = time.monotonic() - begun
+        scraper.join(timeout=30)
+        assert not scraper.is_alive(), "the scrape outlived the server"
+        assert took < 5.0, f"stop waited {took:.1f} s for the scrape in progress"
+        ctl_call("ping", "mock_data_module")  # slow mode off
+        assert ctl_call("start")["status"] == "ok"
+        print(f"ok   stop returned in {took:.1f} s during a scrape")
+
+        print("=== 9. Clean logosd shutdown ===")
         ctl("daemon", "stop", "--wait")
         rc = proc.wait(timeout=30)
         if rc != 0:
