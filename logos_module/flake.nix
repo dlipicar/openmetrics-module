@@ -83,6 +83,18 @@
           # Minimal HTTP-only static PIC `libmicrohttpd` so `liblogos_openmetrics_module.{so,dylib}`
           # embeds MHD cleanly with zero dynamic non-glibc dependencies and passes
           # `logos-module-check --lang cpp --placement direct`.
+          # The features left out, here and in the phones' builds (nix/mobile.nix): HTTP alone.
+          mhdFeatureFlags = [
+            "--disable-https"
+            "--disable-curl"
+            "--disable-examples"
+            "--disable-doc"
+            "--disable-spdy"
+            "--disable-dauth"
+            "--disable-bauth"
+            "--disable-httpupgrade"
+            "--disable-postprocessor"
+          ];
           libmicrohttpdStaticPic = pkgs.libmicrohttpd.overrideAttrs (old: {
             pname = "libmicrohttpd-static-pic";
             outputs = [ "out" ];
@@ -90,16 +102,7 @@
             configureFlags = [
               "--enable-static"
               "--disable-shared"
-              "--disable-https"
-              "--disable-curl"
-              "--disable-examples"
-              "--disable-doc"
-              "--disable-spdy"
-              "--disable-dauth"
-              "--disable-bauth"
-              "--disable-httpupgrade"
-              "--disable-postprocessor"
-            ];
+            ] ++ mhdFeatureFlags;
             env = (old.env or { }) // {
               CFLAGS = "-O2 -fPIC";
             };
@@ -390,18 +393,183 @@
                 --metrics-source-root "$(cat ${generated}/lcn_metrics_source.root)" \
                 2>&1 | tee $out/report.txt
             '';
+          # 7b. Generated bindings, typed clients, embedded schemas, and lcn-common static tables
+          #     for the direct_static contract test (`openmetrics_mobile_host`, G933).
+          mobileTestGen = pkgs.runCommand "openmetrics-mobile-test-gen"
+            {
+              nativeBuildInputs = [
+                lcnCommon
+                logosSdkCpp
+                pkgs.python3
+              ];
+            }
+            ''
+              set -euo pipefail
+              mkdir -p $out/gen $out/roots $out/static/elf $out/static/macho $out/lists
+              MS_ROOT=$(cat ${generated}/lcn_metrics_source.root)
+
+              cp ${generated}/openmetrics_module.hpp $out/gen/
+              cp ${generated}/openmetrics_module_types.h $out/gen/
+              cp ${generated}/openmetrics_module.map $out/lists/openmetrics_module.map
+              cp ${generated}/openmetrics_module.exp $out/lists/openmetrics_module.exports
+              logos-cpp-gen client ${generated}/openmetrics_module.lcnbd --out:$out/gen
+
+              cat > $out/gen/mock_data_module.cddl <<EOF
+              ; -- metadata --
+              _module = "mock_data_module"
+              _implements = [
+                h'$MS_ROOT',
+              ]
+
+              mockdata.ping_request = {}
+              mockdata.ping_response = { ok: bool }
+              EOF
+
+              cat > $out/gen/mock_text_module.cddl <<EOF
+              ; -- metadata --
+              _module = "mock_text_module"
+              _implements = [
+                h'$MS_ROOT',
+              ]
+
+              mocktext.ping_request = {}
+              mocktext.ping_response = { ok: bool }
+              EOF
+
+              lcn-common describe --interface:${metricsSourceCddl} --out:$out/gen $out/gen/mock_data_module.cddl
+              logos-cpp-gen render $out/gen/mock_data_module.lcnbd --out:$out/gen
+              logos-cpp-gen client $out/gen/mock_data_module.lcnbd --out:$out/gen
+
+              lcn-common describe --interface:${metricsSourceCddl} --out:$out/gen $out/gen/mock_text_module.cddl
+              logos-cpp-gen render $out/gen/mock_text_module.lcnbd --out:$out/gen
+
+              lcn-common describe --out:$out/gen ${./tests/openmetrics_test_driver.cddl}
+              logos-cpp-gen render $out/gen/openmetrics_test_driver.lcnbd --out:$out/gen
+
+              python3 ${./tests/embed_test_schemas.py} \
+                ${./openmetrics_module.cddl} \
+                $out/gen/mock_data_module.cddl \
+                ${metricsSourceCddl} \
+                ${generated}/lcn_metrics_source.root \
+                $out/gen/test_schemas.hpp
+
+              python3 - "$out/gen/mock_data_module_types.h" "LOGOS_DOCUMENT_mockdata_ROOT" "$out/roots/mock_data.root" <<'PY'
+              import re, sys
+              text = open(sys.argv[1]).read()
+              prefix = sys.argv[2]
+              words = [re.search(rf"#define {prefix}_{i} 0x([0-9a-fA-F]+)ULL", text).group(1).zfill(16) for i in range(4)]
+              open(sys.argv[3], "w").write("".join(words).lower())
+              PY
+
+              python3 - "$out/gen/mock_text_module_types.h" "LOGOS_DOCUMENT_mocktext_ROOT" "$out/roots/mock_text.root" <<'PY'
+              import re, sys
+              text = open(sys.argv[1]).read()
+              prefix = sys.argv[2]
+              words = [re.search(rf"#define {prefix}_{i} 0x([0-9a-fA-F]+)ULL", text).group(1).zfill(16) for i in range(4)]
+              open(sys.argv[3], "w").write("".join(words).lower())
+              PY
+
+              lcn-common logos-runtime --out:$out/gen
+              lcn-common logos-types --out:$out/gen
+
+              mkdir -p rc_src rc_out
+              logos-cpp-gen sources ${logos-sdk-common}/logos_sdk_common/contracts/logos_runtime_control.lcnbd --out:rc_src
+              mapfile -t rc_args < rc_src/describe.args
+              (cd rc_src && lcn-common describe --out:../rc_out "''${rc_args[@]}")
+              cp rc_out/logos_runtime_control_types.h $out/gen/
+
+              for m in mock_data_module mock_text_module openmetrics_test_driver; do
+                cp "$out/gen/$m.map" "$out/lists/$m.map"
+                cp "$out/gen/$m.exp" "$out/lists/$m.exports"
+              done
+
+              for m in openmetrics_module mock_data_module mock_text_module openmetrics_test_driver; do
+                lcn-common static-table --out:$out/static/elf --module:$m "$out/lists/$m.map"
+                lcn-common static-table --out:$out/static/macho --module:$m "$out/lists/$m.exports"
+              done
+            '';
+
+          # 7c. Desktop direct_static contract check (same host executable and assertions as phones).
+          desktopRuntime = logos-core-nim.packages.${system}.liblogos-runtime;
+          staticFlavor = if isDarwin then "macho" else "elf";
+          directStaticContract = stdenv.mkDerivation {
+            name = "openmetrics-direct-static-contract";
+            dontUnpack = true;
+            nativeBuildInputs = [ pkgs.python3 ];
+            buildPhase = ''
+              set -eo pipefail
+              mkdir -p obj work build
+              ln -s ${mockProviders}/lib build/lib
+              for cfile in ${mobileTestGen}/static/${staticFlavor}/*_static.c; do
+                base=$(basename "$cfile" .c)
+                cc -std=c11 -O2 -Wall -Werror \
+                  -I${mobileTestGen}/gen -I${mobileTestGen}/static/${staticFlavor} \
+                  -c "$cfile" -o "obj/$base.o"
+              done
+              c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread \
+                -I${logosSdkCpp}/include -I${mobileTestGen}/gen -I${mobileTestGen}/static/${staticFlavor} \
+                -o openmetrics_mobile_host \
+                ${./tests/openmetrics_mobile_host.cpp} \
+                ${mobileTestGen}/gen/openmetrics_test_driver_module.cpp \
+                obj/*_static.o \
+                -L${desktopRuntime}/lib -llogos_runtime \
+                -L${moduleLib}/lib -llogos_openmetrics_module \
+                -L${mockProviders}/lib -lmock_data_module -lmock_text_module \
+                -Wl,-rpath,${desktopRuntime}/lib \
+                -Wl,-rpath,${moduleLib}/lib \
+                -Wl,-rpath,${mockProviders}/lib
+
+              python3 ${./tests/mobile_config.py} \
+                --out app-config.cbor \
+                --base "$PWD/work" \
+                --openmetrics-root "$(cat ${generated}/openmetrics.root)" \
+                --openmetrics-cfg-decl ${configDeclaration}/configuration-declaration.cbor \
+                --mock-data-root "$(cat ${mobileTestGen}/roots/mock_data.root)" \
+                --mock-text-root "$(cat ${mobileTestGen}/roots/mock_text.root)" \
+                --metrics-source-root "$(cat ${generated}/lcn_metrics_source.root)"
+
+              ./openmetrics_mobile_host app-config.cbor 2>&1 | tee report.txt
+              grep -q '^OPENMETRICS_MOBILE_CONTRACT_OK$' report.txt
+            '';
+            installPhase = ''
+              mkdir -p $out
+              cp report.txt $out/
+            '';
+          };
+
+          # 8. Phones (mobile plan M2.4): the module for Android and iOS through `mkLogosCppModule`'s
+          #    `target`, libmicrohttpd cross-built from nixpkgs' source alongside.
+          mobile = import ./nix/mobile.nix {
+            inherit
+              pkgs
+              system
+              generated
+              configDeclaration
+              mobileTestGen
+              repoSrc
+              mhdFeatureFlags
+              logosSdkCpp
+              ;
+            src = ./.;
+            mkLogosCppModule = logos-sdk-cpp.lib.mkLogosCppModule;
+            mobileTargets = logos-sdk-cpp.lib.${system}.mobileTargets;
+            logosSdkCommon = logos-sdk-common;
+            logosCoreNim = logos-core-nim;
+          };
         in
         {
           packages = {
             inherit openmetrics-module;
             default = openmetrics-module;
-          };
+          } // mobile.packages;
           checks = {
             logos-module-check = moduleLib;
             lcn-conform = conformCheck;
             test-openmetrics-format = testOpenmetricsFormat;
             hosted-scrape-e2e = hostedScrapeE2e;
-          };
+            direct-static-contract = directStaticContract;
+          } // mobile.checks;
+          inherit (mobile) apps;
           devShells.default = pkgs.mkShell {
             packages = [
               pkgs.cmake
@@ -420,6 +588,7 @@
     {
       packages = forAllSystems (s: bySystem.${s}.packages);
       checks = forAllSystems (s: bySystem.${s}.checks);
+      apps = forAllSystems (s: bySystem.${s}.apps);
       devShells = forAllSystems (s: bySystem.${s}.devShells);
     };
 }

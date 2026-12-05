@@ -1,0 +1,7 @@
+; -- metadata --
+_module = "openmetrics_test_driver"
+
+; Minimal contract for the mobile contract test driver module running in the
+; orchestration role (G921 interim).
+omdriver.ping_request = {}
+omdriver.ping_response = { ok: bool }
