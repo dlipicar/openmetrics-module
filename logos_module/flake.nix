@@ -7,30 +7,30 @@
   description = "openmetrics_module: OpenMetrics exporter as a Logos Core C++20 module";
 
   inputs = {
-    logos-sdk-common.url = "github:logos-co/logos-sdk-common/v0.1.5";
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common/e701e580de3b497ed4d1d22a11bc7292c000124c";
     logos-sdk-cpp = {
-      url = "github:logos-co/logos-sdk-cpp";
+      url = "github:logos-co/logos-sdk-cpp/20e32b307d837e6221c05543a2399e4771f8ba49";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
     };
-    # Runtime / daemon test harness inputs pinned to match logos-core-nim v0.3.0
-    # (v0.1.3 common + v0.2.4 sdk-nim) and logosd-nim v0.3.0 (v0.1.4 common + v0.2.5 sdk-nim).
-    logos-sdk-common-core.url = "github:logos-co/logos-sdk-common/v0.1.3";
+    # Runtime / daemon test harness inputs pinned to match logos-core-nim v0.5.2 and
+    # logosd-nim 0.5.2 (01d0ffca), both on v0.1.11 common + v0.2.12 sdk-nim.
+    logos-sdk-common-core.url = "github:logos-co/logos-sdk-common/e701e580de3b497ed4d1d22a11bc7292c000124c";
     logos-sdk-nim-core = {
-      url = "github:logos-co/logos-sdk-nim/v0.2.4";
+      url = "github:logos-co/logos-sdk-nim/ca32af69b9e5ca02d594635117820c82f8b9da66";
       inputs.logos-sdk-common.follows = "logos-sdk-common-core";
     };
     logos-core-nim = {
-      url = "github:logos-co/logos-core-nim/v0.3.0";
+      url = "github:logos-co/logos-core-nim/v0.5.2";
       inputs.logos-sdk-common.follows = "logos-sdk-common-core";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim-core";
     };
-    logos-sdk-common-daemon.url = "github:logos-co/logos-sdk-common/v0.1.4";
+    logos-sdk-common-daemon.url = "github:logos-co/logos-sdk-common/e701e580de3b497ed4d1d22a11bc7292c000124c";
     logos-sdk-nim = {
-      url = "github:logos-co/logos-sdk-nim/v0.2.5";
+      url = "github:logos-co/logos-sdk-nim/ca32af69b9e5ca02d594635117820c82f8b9da66";
       inputs.logos-sdk-common.follows = "logos-sdk-common-daemon";
     };
     logosd-nim = {
-      url = "github:logos-co/logosd-nim/v0.3.0";
+      url = "github:logos-co/logosd-nim/01d0ffca3e6590feed0ac67a0f00dc07cc32cc5f";
       inputs.logos-sdk-common.follows = "logos-sdk-common-daemon";
       inputs.logos-sdk-nim.follows = "logos-sdk-nim";
       inputs.logos-core-nim.follows = "logos-core-nim";
