@@ -194,17 +194,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1796430655,
-        "narHash": "sha256-I7gWfjc1TxJ8RzVzzWh4386vIEeu+Zdf+sswjUeD0u4=",
+        "lastModified": 1796514358,
+        "narHash": "sha256-Cjkte0MqP35ULt9Ot7R5nN0KstLAp4VDMR8p/qS6cc8=",
         "owner": "logos-co",
         "repo": "logos-sdk-cpp",
-        "rev": "20e32b307d837e6221c05543a2399e4771f8ba49",
+        "rev": "25e33c3eb0cb4cb97b3d798373dee7a791fa68ff",
         "type": "github"
       },
       "original": {
         "owner": "logos-co",
         "repo": "logos-sdk-cpp",
-        "rev": "20e32b307d837e6221c05543a2399e4771f8ba49",
+        "rev": "25e33c3eb0cb4cb97b3d798373dee7a791fa68ff",
         "type": "github"
       }
     },

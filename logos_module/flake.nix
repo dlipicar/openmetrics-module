@@ -9,7 +9,7 @@
   inputs = {
     logos-sdk-common.url = "github:logos-co/logos-sdk-common/e701e580de3b497ed4d1d22a11bc7292c000124c";
     logos-sdk-cpp = {
-      url = "github:logos-co/logos-sdk-cpp/20e32b307d837e6221c05543a2399e4771f8ba49";
+      url = "github:logos-co/logos-sdk-cpp/25e33c3eb0cb4cb97b3d798373dee7a791fa68ff";
       inputs.logos-sdk-common.follows = "logos-sdk-common";
     };
     # Runtime / daemon test harness inputs pinned to match logos-core-nim v0.5.2 and
